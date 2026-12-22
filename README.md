@@ -1,16 +1,18 @@
 # idlecut
 
+[![CI](https://github.com/Fcp888/idlecut/actions/workflows/ci.yml/badge.svg)](https://github.com/Fcp888/idlecut/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](#quick-start)
+
 **Keep the typing. Shorten the wait.** Turn a silent MP4, MOV or MKV into a README demo with a hard byte budget.
 
 **保留操作，缩短等待。** 根据画面变化剪辑无声录屏，按体积上限导出 GIF、WebP 或 MP4。
 
 [English](#quick-start) · [中文说明](#中文说明) · [CLI / 参数](#cli) · [Tests / 测试](#tests)
 
-```text
-Before   8.00 s   | typing |······ waiting ······| motion |··· waiting ···|
-After    3.93 s   | typing |··| motion |·|
-                     1×     8×    1×    8×
-```
+![Before and after demo](docs/demo.gif)
+
+**8.00 s → 3.90 s (51% shorter).** idlecut sped up the wait at 8× and kept the typing and build progress at 1×.
 
 ```sh
 idlecut recording.mp4 -o demo.gif --max-mb 9.5 --report comparison.html

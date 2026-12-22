@@ -6,8 +6,9 @@ import sys
 import unittest
 from pathlib import Path
 
+# Import the package first so tests/__init__.py adds src even under discover -s tests.
+from tests.fixture import recording
 from idlecut import media
-from .fixture import recording
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
