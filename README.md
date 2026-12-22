@@ -1,0 +1,157 @@
+# idlecut
+
+**Keep the typing. Shorten the wait.** Turn a silent MP4, MOV or MKV into a README demo with a hard byte budget.
+
+**保留操作，缩短等待。** 根据画面变化剪辑无声录屏，按体积上限导出 GIF、WebP 或 MP4。
+
+[English](#quick-start) · [中文说明](#中文说明) · [CLI / 参数](#cli) · [Tests / 测试](#tests)
+
+```text
+Before   8.00 s   | typing |······ waiting ······| motion |··· waiting ···|
+After    3.93 s   | typing |··| motion |·|
+                     1×     8×    1×    8×
+```
+
+```sh
+idlecut recording.mp4 -o demo.gif --max-mb 9.5 --report comparison.html
+```
+
+No audio track required. No Python runtime dependencies. Processing stays on your machine.
+
+## Quick start
+
+Use Python 3.10+ and a full FFmpeg build with `ffmpeg` and `ffprobe` on PATH. From the repository root, preferably inside a virtual environment:
+
+```sh
+ffmpeg -version
+ffprobe -version
+python -m pip install .
+idlecut --help
+idlecut inspect recording.mp4 --crop
+idlecut recording.mp4 -o demo.gif --crop --dry-run
+idlecut recording.mp4 -o demo.gif --crop --max-mb 9.5
+```
+
+`python -m idlecut` also works after installation. Quote paths containing spaces. Inspect and dry-run decode the recording locally. Neither writes an export. Dry-run shows the first attempt's argument lists and filter scripts with a placeholder temporary directory. Subsequent attempts depend on actual byte counts.
+
+### Measured example
+
+An [eight-second fixture](tests/fixture.py) includes a three-second freeze, more motion and a two-second frozen tail. These are actual Windows results with FFmpeg 9.0.1, default speedup, `--crop` and 0.15 s padding.
+
+| File | Duration | Bytes | Settings |
+| --- | ---: | ---: | --- |
+| Source MP4 + AAC | 8.000 s | 334,481 | 520 × 310, 20 fps |
+| GIF | 3.940 s | 697,988 | 1 MiB cap, 256 colors, 15 fps |
+| GIF | 3.910 s | 370,868 | 0.4 MiB cap, third attempt, 64 colors, 12 fps |
+| WebP | 3.932 s | 410,976 | Animated, 15 fps |
+| MP4 + AAC | 3.950 s | 270,664 | H.264, 20 fps, `--audio` |
+
+GIF can be larger than the original video. Use MP4 for longer demos. Results vary by footage and FFmpeg build.
+
+### Recipes
+
+```sh
+# Hold each idle region for at most 350 ms
+idlecut terminal.mov -o terminal.webp --mode trim --max-idle 0.35
+
+# Accelerate pauses, cap very long waits, keep retimed AAC audio
+idlecut walkthrough.mkv -o overview.mp4 --audio --idle-speed 8 --max-idle 0.6
+
+# Remove waits, protect transitions, keep the original borders
+idlecut build.mp4 -o build.gif --mode drop --pad 0.2 --no-crop --width 960
+
+# Inspect fine cursor movement and keep brief activity between pauses
+idlecut inspect desktop.mp4 --noise=-75dB --min-active 0 --json
+
+# Save an offline comparison and print one machine-readable result
+idlecut desktop.mp4 -o docs/demo.gif --report docs/review.html --json
+```
+
+To show a committed GIF in a repository README, use `![Feature demo](docs/demo.gif)`. For MP4, a normal file link such as `[Watch the demo](docs/demo.mp4)` is portable. HTML reports embed their styling and timeline, and reference local files for previews. Move the source, export and report together with the same relative paths. Cross-drive links on Windows use absolute file URLs.
+
+### What the size guarantee covers
+
+[GitHub's attachment rules](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/attaching-files) list 10 MB for GIFs and 10 MB for videos on free plans. Repository files and Markdown rendering have separate behavior. WebP is useful for the web but isn't listed among universally supported attachment types.
+
+The default 9.5 MiB is **9,961,472 bytes**, below 10 million. Each candidate is encoded to a temporary file beside the destination and measured against `floor(max_mb × 1,048,576)`. Only a passing candidate replaces the destination. If every candidate exceeds the cap, idlecut exits with an error and reports the smallest attempt. No upload is performed.
+
+### How the edit works
+
+1. FFprobe reads the first video stream, skipping cover art. FFmpeg's `freezedetect` compares frames with a reference using average absolute pixel differences. An open freeze at EOF ends at the video duration.
+2. The timeline clamps and merges overlapping pauses and short intervening gaps. Padding protects adjacent activity. Speedup divides the remaining idle time by the multiplier, trim caps it, and drop removes it. Active sections play at 1×.
+3. A piecewise timestamp expression maps the source onto one output frame clock. Only the final sampling step rounds to frames. Optional MP4 audio uses chained `atempo` factors from 0.5 to 2, then trims or pads to cumulative sample boundaries.
+4. GIF uses two real passes, `palettegen=stats_mode=diff` followed by `paletteuse`. WebP prefers `libwebp_anim` and falls back to `libwebp`. MP4 uses `libx264`, `yuv420p` and `+faststart`.
+5. Encoded sizes can vary non-monotonically. A fixed [quality ladder](src/idlecut/budget.py) tries up to eight settings, reducing colors (256 → 128 → 64), WebP quality (85 → 25) or H.264 quality (CRF 20 → 45), then frame rate and width. Floors are 6 fps and 320 px, or the starting values if lower. The first fit wins. This is a bounded search with no optimality claim.
+
+## CLI
+
+`idlecut inspect INPUT [options]` · `idlecut INPUT -o OUTPUT [options]`
+
+| Option / 参数 | Default / 默认值 | Effect / 作用 |
+| --- | --- | --- |
+| `--noise` | `-60dB` | Freeze tolerance, also accepts `0.003` / 静止容差，数值越小越敏感 |
+| `--min-freeze` | 0.8 s | Minimum freeze / 最短静止时长 |
+| `--min-active` | 0.1 s | Merge across shorter gaps / 合并间隔更短的静止段 |
+| `--pad` | 0.15 s | Protect motion boundaries / 动作前后保留原速的时间 |
+| `--mode` | `speedup` | `speedup`, `trim`, `drop` / 倍速、限时、删除 |
+| `--idle-speed` | 8 | Multiplier in speedup mode / 静止段倍速 |
+| `--max-idle` | trim 0.35 s | Optional speedup cap, ignored in drop / 每段最长保留时间，删除模式忽略 |
+| `--crop`, `--no-crop` | off | Detect dark borders / 检测黑边 |
+| `--crop-margin` | 8 px | Retain extra border / 裁剪安全边距 |
+| `--json`, `--no-color` | off | JSON or plain text / 机器可读结果、关闭颜色 |
+| `-o`, `--output` | required for export | `.gif`, `.webp`, `.mp4` / 输出路径 |
+| `--max-mb` | 9.5 MiB | Hard byte limit / 文件体积硬上限 |
+| `--width` | 1280 px | Starting width, no upscale / 初始宽度上限，不放大 |
+| `--fps` | 15 / source | GIF and WebP default to 15, MP4 follows source up to 120 / 起始帧率，GIF 最高 50 |
+| `--colors` | 256 | GIF palette, 4–256 / GIF 初始色数 |
+| `--dither` | `bayer` | `none`, `bayer`, `sierra2_4a`, `floyd_steinberg` / GIF 抖动 |
+| `--audio`, `--no-audio` | muted | Retime first audio stream in MP4 / MP4 保留并同步首条音轨 |
+| `--dry-run` | off | Show timeline and first encode plan / 预览时间轴与首轮命令 |
+| `--report FILE` | off | Offline HTML with local previews / 生成离线对比页 |
+| `--force` | off | Replace existing destinations / 允许覆盖已有输出和报告 |
+
+JSON exposes raw `freezes`, padded `timeline`, the estimate, and measured `attempts` and `output` after export. A dropped segment has `speed: null`. Errors return a nonzero exit status and `{"error": "..."}` with `--json`. Plain text uses color only in a terminal and honors `NO_COLOR`.
+
+### Limits and tuning
+
+- Tiny pointer changes can fall below the frame-wide threshold. Try `--noise=-75dB --min-active 0`. A blinking cursor or animated clock can keep a recording active. Try `--noise 0.003` and inspect again.
+- Crop is opt-in. It uses the union of dark-border detections, expands by the margin and rejects crops that remove more than half of either dimension. Dark application chrome can still be clipped. Decorative or colored borders may remain.
+- Audio never drives detection. Speech over a static slide is accelerated or removed too. Use caution with narration. Many cuts with audio can consume extra memory.
+- Output uses constant frame rate. Very short events can disappear when downsampling. GIF delays use centiseconds, and WebP may collapse a static scene to a still image. A fully static input in drop mode fails cleanly.
+- The source must have a readable duration. Browser playback of local MOV or MKV previews depends on codecs. Reports include direct file links.
+
+## 中文说明
+
+录制终端演示时，输入命令只需几秒，等待编译却可能占去大半段。idlecut 逐帧检查画面变化，无声录屏也能处理。上面的实测样片原长 8 秒，保留两段操作并加速中间和结尾的停顿后，MP4 为 3.95 秒。
+
+### 安装与使用
+
+安装 Python 3.10 及以上版本，将完整版 FFmpeg 的 `ffmpeg`、`ffprobe` 加入 PATH。在仓库根目录执行以下命令。路径有空格时请加引号。
+
+```sh
+python -m pip install .
+idlecut inspect "我的录屏.mp4" --crop
+idlecut "我的录屏.mp4" -o demo.gif --dry-run
+idlecut "我的录屏.mp4" -o demo.gif --max-mb 9.5 --report 对比.html
+idlecut "产品演示.mov" -o demo.mp4 --audio --mode trim --max-idle 0.35
+idlecut "终端.mkv" -o demo.webp --mode drop --pad 0.2
+```
+
+- **先检查再导出。** `inspect` 会显示源文件信息、原始静止区间和剪辑时间轴。预演会列出首轮 FFmpeg 命令和滤镜脚本，临时路径用占位目录表示。两者都会解码分析，不生成成片。
+- **按画面判断。** FFmpeg 比较当前帧与参考帧的平均像素差。文件结束时仍静止的片段会延伸到视频末尾。相邻停顿先合并，再在操作两侧各保留 0.15 秒原速。默认静止段加速 8 倍，`trim` 默认最多保留 0.35 秒，`drop` 删除静止段。
+- **体积按成品实测。** 默认上限为 9,961,472 字节。超限时依次调整调色板、压缩质量、帧率和宽度，最多尝试八次。全部超限则报错，原有成片保持不变。GIF 采用两遍调色板编码，文件仍可能大于原 MP4。
+- **适用范围。** [GitHub 附件说明](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/attaching-files)中的 10 MB 适用于 GIF 和免费方案的视频附件。不同上传入口、仓库文件与网页预览各有规则。README 可用 `![演示](docs/demo.gif)` 引用已提交的 GIF。工具只负责本地导出。
+- **调参建议。** 鼠标小幅移动被误判时试用 `--noise=-75dB --min-active 0`。光标闪烁干扰检测时试用 `--noise 0.003`。黑边裁剪默认关闭，深色界面建议先检查裁剪范围。
+- **声音与预览。** 默认静音。MP4 可用 `--audio` 同步变速，但静止画面上的讲解也会被加速或删除。离线 HTML 内含样式和时间轴，预览通过本地链接读取媒体。移动报告时请保留媒体的相对位置，Windows 跨盘引用使用绝对路径。
+
+## Tests
+
+```sh
+python -m unittest -v
+```
+
+Tests also run with `python -m pytest` when installed. The suite synthesizes its own media, checks the trailing freeze, decodes MP4, verifies audio timing and measures real output sizes. Integration tests skip when the external tools are absent.
+
+测试自动生成短录屏，检查结尾静止段、成片体积、音画时长和失败时的文件保护。缺少 FFmpeg 时会跳过集成测试。
+
+[MIT](LICENSE) · Fcp888
