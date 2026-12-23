@@ -67,6 +67,13 @@ idlecut inspect desktop.mp4 --noise=-75dB --min-active 0 --json
 
 # Save an offline comparison and print one machine-readable result
 idlecut desktop.mp4 -o docs/demo.gif --report docs/review.html --json
+
+# Use a platform preset (explicit flags like --width or --max-mb always win)
+idlecut recording.mp4 --preset github-readme
+idlecut walkthrough.mov --preset discord --width 960
+
+# Batch-convert a folder sequentially (isolates per-file failures, skips existing)
+idlecut batch ./recordings --out-dir ./demos --preset github-issue --glob "*.mp4" --skip-existing --json
 ```
 
 To show a committed GIF in a repository README, use `![Feature demo](docs/demo.gif)`. For MP4, a normal file link such as `[Watch the demo](docs/demo.mp4)` is portable. HTML reports embed their styling and timeline, and reference local files for previews. Move the source, export and report together with the same relative paths. Cross-drive links on Windows use absolute file URLs.
@@ -87,7 +94,7 @@ The default 9.5 MiB is **9,961,472 bytes**, below 10 million. Each candidate is 
 
 ## CLI
 
-`idlecut inspect INPUT [options]` · `idlecut INPUT -o OUTPUT [options]`
+`idlecut inspect INPUT [options]` · `idlecut INPUT [-o OUTPUT | --preset NAME] [options]` · `idlecut batch INPUT_DIR --out-dir DIR [options]`
 
 | Option / 参数 | Default / 默认值 | Effect / 作用 |
 | --- | --- | --- |
@@ -101,7 +108,9 @@ The default 9.5 MiB is **9,961,472 bytes**, below 10 million. Each candidate is 
 | `--crop`, `--no-crop` | off | Detect dark borders / 检测黑边 |
 | `--crop-margin` | 8 px | Retain extra border / 裁剪安全边距 |
 | `--json`, `--no-color` | off | JSON or plain text / 机器可读结果、关闭颜色 |
-| `-o`, `--output` | required for export | `.gif`, `.webp`, `.mp4` / 输出路径 |
+| `-o`, `--output` | required without `--preset` | `.gif`, `.webp`, `.mp4` / 输出路径（使用预设时默认 `<stem>.idlecut.<ext>`） |
+| `--preset` | off | `github-readme` (GIF, 9.5 MiB, 1280 px, 15 fps), `github-issue` / `discord` (MP4, 9.5 MiB), `slack` (MP4, 15 MiB) — explicit flags win / 平台预设（显式参数优先） |
+| `--out-dir` / `--glob` / `--skip-existing` | batch only | Destination folder, filename glob (non-recursive), skip existing outputs / 批量输出目录、文件名通配与跳过已有文件 |
 | `--max-mb` | 9.5 MiB | Hard byte limit / 文件体积硬上限 |
 | `--width` | 1280 px | Starting width, no upscale / 初始宽度上限，不放大 |
 | `--fps` | 15 / source | GIF and WebP default to 15, MP4 follows source up to 120 / 起始帧率，GIF 最高 50 |
@@ -137,6 +146,8 @@ idlecut "我的录屏.mp4" -o demo.gif --dry-run
 idlecut "我的录屏.mp4" -o demo.gif --max-mb 9.5 --report 对比.html
 idlecut "产品演示.mov" -o demo.mp4 --audio --mode trim --max-idle 0.35
 idlecut "终端.mkv" -o demo.webp --mode drop --pad 0.2
+idlecut "我的录屏.mp4" --preset github-readme
+idlecut batch "./录屏" --out-dir "./成片" --preset discord --glob "*.mp4" --skip-existing --json
 ```
 
 - **先检查再导出。** `inspect` 会显示源文件信息、原始静止区间和剪辑时间轴。预演会列出首轮 FFmpeg 命令和滤镜脚本，临时路径用占位目录表示。两者都会解码分析，不生成成片。

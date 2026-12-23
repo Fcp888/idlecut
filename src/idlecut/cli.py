@@ -11,10 +11,18 @@ from dataclasses import asdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from . import media, report
+from . import batch, media, report
 from .budget import candidates, fit
 from .encode import make_plan
 from .timeline import build_timeline
+
+
+PRESETS = {
+    "github-readme": dict(format="gif", max_mb="9.5", width=1280, fps=15),
+    "github-issue": dict(format="mp4", max_mb="9.5"),
+    "discord": dict(format="mp4", max_mb="9.5"),
+    "slack": dict(format="mp4", max_mb="15"),
+}
 
 
 class Parser(argparse.ArgumentParser):
@@ -29,12 +37,13 @@ def arguments(argv):
         if argv[i] == "--noise" and argv[i + 1].lower().endswith("db"):
             argv[i:i + 2] = ["--noise=" + argv[i + 1]]
     inspect = argv[:1] == ["inspect"]
+    is_batch = argv[:1] == ["batch"]
     parser = Parser(
-        prog="idlecut inspect" if inspect else "idlecut",
+        prog="idlecut " + argv[0] if inspect or is_batch else "idlecut",
         description="Detect visual pauses and export a size-checked screen recording.",
-        epilog="Preview the edit with idlecut inspect INPUT or add --dry-run to an export.",
+        epilog="Preview with idlecut inspect INPUT. Convert a folder with idlecut batch DIR --out-dir OUT.",
     )
-    parser.add_argument("input", type=Path, metavar="INPUT")
+    parser.add_argument("input", type=Path, metavar="INPUT_DIR" if is_batch else "INPUT")
     parser.add_argument("--noise", default="-60dB", help="freeze threshold, e.g. --noise=-70dB or 0.003")
     parser.add_argument("--min-freeze", type=float, default=.8, help="minimum pause in seconds (0.8)")
     parser.add_argument("--min-active", type=float, default=.1, help="merge pauses across shorter gaps (0.1)")
@@ -48,20 +57,44 @@ def arguments(argv):
     parser.add_argument("--json", action="store_true", help="print a single JSON object")
     parser.add_argument("--no-color", action="store_true", help="disable ANSI output")
     if not inspect:
-        parser.add_argument("-o", "--output", type=Path, required=True, help="GIF, WebP or MP4 destination")
+        parser.add_argument("--preset", choices=PRESETS, help="set export defaults (explicit flags win)")
+        if is_batch:
+            parser.add_argument("--out-dir", type=Path, required=True, help="destination folder")
+            parser.add_argument("--format", choices=["gif", "mp4", "webp"], help="output format (default MP4)")
+            parser.add_argument("--glob", default="*", help='filename filter, e.g. "*.mp4" (non-recursive)')
+            parser.set_defaults(report=None)
+        else:
+            parser.add_argument("-o", "--output", type=Path,
+                                help="GIF, WebP or MP4 destination (with preset: INPUT_STEM.idlecut.EXT)")
+            parser.add_argument("--report", type=Path, help="offline HTML comparison")
         parser.add_argument("--audio", action=argparse.BooleanOptionalAction, default=False,
                             help="keep and retime audio for MP4 (default muted)")
-        parser.add_argument("--width", type=int, default=1280, help="maximum starting width (1280)")
+        parser.add_argument("--width", type=int, help="maximum starting width (1280)")
         parser.add_argument("--fps", type=float, help="starting fps (15 for images, source rate for MP4)")
         parser.add_argument("--colors", type=int, default=256, help="initial GIF palette (4 to 256)")
         parser.add_argument("--dither", choices=["none", "bayer", "sierra2_4a", "floyd_steinberg"],
                             default="bayer", help="GIF dithering (bayer)")
-        parser.add_argument("--max-mb", default="9.5", help="hard size limit in MiB (9.5)")
+        parser.add_argument("--max-mb", help="hard size limit in MiB (9.5 unless preset overrides)")
         parser.add_argument("--dry-run", action="store_true", help="print the first encode plan without writing")
-        parser.add_argument("--report", type=Path, help="offline HTML comparison")
-        parser.add_argument("--force", action="store_true", help="replace existing output or report")
-    args = parser.parse_args(argv[1:] if inspect else argv)
+        existing = parser.add_mutually_exclusive_group()
+        existing.add_argument("--force", action="store_true", help="replace existing output or report")
+        if is_batch:
+            existing.add_argument("--skip-existing", action="store_true", help="skip existing output files")
+    args = parser.parse_args(argv[1:] if inspect or is_batch else argv)
     args.inspect = inspect
+    args.batch = is_batch
+    if not inspect:
+        defaults = {"format": "mp4", "width": 1280, "max_mb": "9.5", **PRESETS.get(args.preset, {})}
+        for key, value in defaults.items():
+            if getattr(args, key, None) is None:
+                setattr(args, key, value)
+        if not is_batch:
+            if args.output is None:
+                if not args.preset:
+                    parser.error("provide -o/--output or --preset")
+                args.output = args.input.with_suffix(f".idlecut.{args.format}")
+            elif args.preset and not args.output.suffix:
+                args.output = args.output.with_suffix("." + args.format)
     return args
 
 
@@ -109,9 +142,19 @@ def validate(args):
     for path in filter(None, (args.output, args.report)):
         if path.resolve() in paths or path.is_symlink() or path.is_dir():
             raise ValueError(f"unsafe or overlapping output path: {path}")
-        if path.exists() and not args.force and not args.dry_run:
+        if path.exists() and not args.force and (args.batch or not args.dry_run):
             raise ValueError(f"{path} already exists (use --force)")
         paths.add(path.resolve())
+
+
+def publish(candidate: Path, destination: Path, force: bool):
+    # A destination can appear while FFmpeg runs. Only --force may replace it.
+    if force:
+        candidate.replace(destination)
+    elif os.name == "nt":
+        candidate.rename(destination)  # Windows refuses to rename over an existing file.
+    else:
+        destination.hardlink_to(candidate)  # scratch cleanup unlinks the original name.
 
 
 def process(args):
@@ -161,13 +204,13 @@ def process(args):
         measured = media.webp_duration(candidate) if fmt == "webp" else media.probe(candidate)["duration"]
         result.update(attempts=attempts, output=dict(path=str(output), duration=measured,
                                                    bytes=candidate.stat().st_size))
-        candidate.replace(output)
+        publish(candidate, output, args.force)
     if args.report:
         result["report"] = str(args.report.resolve())
         with media.scratch(args.report.resolve().parent) as tmp:
             html = tmp / "report.html"
             html.write_text(report.render(result, tmp.parent), encoding="utf-8")
-            html.replace(args.report)
+            publish(html, args.report, args.force)
     return result
 
 
@@ -208,12 +251,14 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     try:
         args = arguments(argv)
-        data = process(args)
+        data = batch.run(args, process) if args.batch else process(args)
         if args.json:
             print(json.dumps(data, allow_nan=False))
+        elif args.batch:
+            batch.display(data)
         else:
             display(data, sys.stdout.isatty() and not args.no_color and "NO_COLOR" not in os.environ)
-        return 0
+        return 1 if args.batch and data["failed"] else 0
     except (ValueError, OSError) as exc:
         if "--json" in argv:
             print(json.dumps({"error": str(exc)}))

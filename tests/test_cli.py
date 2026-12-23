@@ -9,6 +9,43 @@ from pathlib import Path
 # Import the package first so tests/__init__.py adds src even under discover -s tests.
 from tests.fixture import recording
 from idlecut import media
+from idlecut.cli import arguments, publish
+
+
+class ExportOptions(unittest.TestCase):
+    def test_preset_defaults(self):
+        for name, fmt, cap, fps in [
+            ("github-readme", "gif", "9.5", 15),
+            ("github-issue", "mp4", "9.5", None),
+            ("discord", "mp4", "9.5", None),
+            ("slack", "mp4", "15", None),
+        ]:
+            with self.subTest(preset=name):
+                args = arguments(["demo.mp4", "--preset", name])
+                self.assertEqual(args.output, Path(f"demo.idlecut.{fmt}"))
+                self.assertEqual((args.max_mb, args.width, args.fps), (cap, 1280, fps))
+                batch = arguments(["batch", "in", "--out-dir", "out", "--preset", name])
+                self.assertEqual((batch.format, batch.max_mb, batch.fps), (fmt, cap, fps))
+
+    def test_explicit_flags_win_in_either_order(self):
+        flags = ["--width", "800", "--fps", "12", "--max-mb", "2", "-o", "out.webp"]
+        preset = ["--preset", "github-readme"]
+        for options in (flags + preset, preset + flags):
+            args = arguments(["in.mp4", *options])
+            self.assertEqual((args.output, args.width, args.fps, args.max_mb), (Path("out.webp"), 800, 12, "2"))
+        args = arguments(["in.mp4", "-o", "out", *preset])
+        self.assertEqual(args.output, Path("out.gif"))
+        with self.assertRaises(ValueError):
+            arguments(["in.mp4"])
+
+    def test_publish_refuses_destination_created_during_encode(self):
+        with media.scratch(Path.cwd()) as folder:
+            candidate, dest = folder / "candidate", folder / "existing"
+            candidate.write_bytes(b"new")
+            dest.write_bytes(b"old")
+            with self.assertRaises(FileExistsError):
+                publish(candidate, dest, False)
+            self.assertEqual(dest.read_bytes(), b"old")
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
@@ -63,6 +100,81 @@ class EndToEnd(unittest.TestCase):
         for token in ("<!doctype html>", "<svg", "<video", "<img", "../demo.gif", "%23", "</html>"):
             self.assertIn(token, page)
         self.assertNotIn("https://", page)
+
+    def test_preset_single_export(self):
+        data = self.cli(self.source, "--preset", "github-readme", "--json")
+        self.assertEqual(Path(data["output"]["path"]), self.source.with_suffix(".idlecut.gif"))
+        self.assertEqual(data["budget_bytes"], 9961472)
+        self.assertEqual(data["attempts"][0]["fps"], 15)
+        self.assertEqual(data["attempts"][0]["width"], 520)
+
+    def test_batch_preview_and_glob(self):
+        with media.scratch(self.folder) as folder:
+            shutil.copyfile(self.source, folder / "demo.mp4")
+            (folder / "bad.mov").write_bytes(b"corrupt")
+            dest = folder / "exports"
+            args = ["batch", folder, "--out-dir", dest, "--dry-run", "--json"]
+            preview = self.cli(*args, "--glob", "*.mp4", "--format", "mp4",
+                               "--fps", "10", "--width", "320", "--max-mb", "1",
+                               "--preset", "github-readme")
+            self.assertEqual((preview["total"], preview["planned"], preview["converted"]), (1, 1, 0))
+            row, = preview["files"]
+            self.assertEqual(Path(row["output"]), dest / "demo.mp4")
+            self.assertEqual(row["budget_bytes"], 1048576)
+            self.assertEqual((row["settings"]["width"], row["settings"]["fps"]), (320, 10))
+            self.assertLess(row["estimated_duration"], row["input_duration"])
+            self.assertIsNone(row["output_bytes"])
+            self.assertEqual(self.cli(*args, "--glob", "*.avi")["total"], 0)
+            self.assertFalse(dest.exists())
+
+    def test_batch_continues_after_corrupt_file(self):
+        with media.scratch(self.folder) as folder:
+            (folder / "a.mp4").write_bytes(b"corrupt")
+            (folder / "notes.txt").write_text("ignored")
+            source = folder / "b.MP4"
+            shutil.copyfile(self.source, source)
+            dest = folder / "out"
+            data = self.cli("batch", folder, "--out-dir", dest, "--preset", "slack", "--json", success=False)
+            self.assertEqual((data["total"], data["converted"], data["failed"]), (2, 1, 1))
+            bad, good = data["files"]
+            self.assertEqual(bad["status"], "failed")
+            self.assertTrue(bad["error"])
+            self.assertFalse((dest / "a.mp4").exists())
+            self.assertEqual(good["budget_bytes"], 15 * 1048576)
+            self.assertEqual((good["input_duration"], good["input_bytes"]), (8, source.stat().st_size))
+            self.assertLess(good["output_duration"], 5)
+            self.assertEqual(good["output_bytes"], (dest / "b.mp4").stat().st_size)
+            self.assertFalse(list(dest.glob(".idlecut-*")))
+
+    def test_batch_existing_and_force(self):
+        with media.scratch(self.folder) as folder:
+            shutil.copyfile(self.source, folder / "clip.mp4")
+            dest = folder / "out"
+            dest.mkdir()
+            existing = dest / "clip.mp4"
+            existing.write_bytes(b"keep")
+            args = ["batch", folder, "--out-dir", dest]
+            self.assertEqual(self.cli(*args, "--json", success=False)["failed"], 1)
+            skipped = self.cli(*args, "--skip-existing", "--json")
+            self.assertEqual((skipped["failed"], skipped["skipped"]), (0, 1))
+            self.assertEqual(existing.read_bytes(), b"keep")
+            text = self.cli(*args, "--force")
+            self.assertIn("1 converted", text)
+            self.assertIn("8.000s /", text)
+            self.assertIn(f"{existing.stat().st_size:,} bytes", text)
+            self.assertGreater(existing.stat().st_size, 4)
+
+    def test_batch_duplicate_stems_and_source_protection(self):
+        with media.scratch(self.folder) as folder:
+            for name in ("clip.mov", "clip.mp4"):
+                (folder / name).write_bytes(b"keep")
+            args = ["batch", folder, "--out-dir", folder, "--force", "--json"]
+            data = self.cli(*args, success=False)
+            self.assertEqual(data["failed"], 2)
+            self.assertIn("multiple inputs", data["files"][0]["error"])
+            data = self.cli(*args, "--glob", "*.mp4", success=False)
+            self.assertIn("unsafe", data["files"][0]["error"])
+            self.assertEqual((folder / "clip.mp4").read_bytes(), b"keep")
 
     def test_budget_retry(self):
         result = self.export("retry.gif", "--max-mb", "0.4")
