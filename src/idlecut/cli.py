@@ -11,7 +11,7 @@ from dataclasses import asdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from . import batch, media, report
+from . import batch, cutplan, media, report
 from .budget import candidates, fit
 from .encode import make_plan
 from .timeline import build_timeline
@@ -58,7 +58,11 @@ def arguments(argv):
                         help="mask noisy rectangle during freeze detection only (repeatable)")
     parser.add_argument("--json", action="store_true", help="print a single JSON object")
     parser.add_argument("--no-color", action="store_true", help="disable ANSI output")
-    if not inspect:
+    parser.set_defaults(plan=None, save_plan=None)
+    if inspect:
+        parser.add_argument("--save-plan", type=Path, metavar="FILE", help="save an editable JSON cut plan")
+        parser.add_argument("--force", action="store_true", help="replace an existing cut plan")
+    else:
         parser.add_argument("--preset", choices=PRESETS, help="set export defaults (explicit flags win)")
         if is_batch:
             parser.add_argument("--out-dir", type=Path, required=True, help="destination folder")
@@ -69,6 +73,8 @@ def arguments(argv):
             parser.add_argument("-o", "--output", type=Path,
                                 help="GIF, WebP or MP4 destination (with preset: INPUT_STEM.idlecut.EXT)")
             parser.add_argument("--report", type=Path, help="offline HTML comparison")
+            parser.add_argument("--plan", type=Path, metavar="FILE",
+                                help="use a saved JSON cut plan instead of detection and automatic edits")
         parser.add_argument("--audio", action=argparse.BooleanOptionalAction, default=False,
                             help="keep and retime audio for MP4 (default muted)")
         parser.add_argument("--width", type=int, help="maximum starting width (1280)")
@@ -135,13 +141,28 @@ def parse_region(value: str) -> tuple[int, int, int, int]:
     return (x, y, w, h)
 
 
+def validate_destinations(args, *destinations):
+    paths = {args.input.resolve()}
+    if args.plan:
+        paths.add(args.plan.resolve())
+    for path in filter(None, destinations):
+        if path.resolve() in paths or path.is_symlink() or path.is_dir():
+            raise ValueError(f"unsafe or overlapping output path: {path}")
+        if path.exists() and not args.force and (args.inspect or args.batch or not args.dry_run):
+            raise ValueError(f"{path} already exists (use --force)")
+        paths.add(path.resolve())
+
+
 def validate(args):
     if not args.input.is_file():
         raise ValueError(f"input file not found: {args.input}")
-    if not math.isfinite(args.min_freeze) or args.min_freeze < .000001 or args.crop_margin < 0:
+    if args.plan:
+        if not args.plan.is_file():
+            raise ValueError(f"cut plan not found: {args.plan}")
+    elif not math.isfinite(args.min_freeze) or args.min_freeze < .000001 or args.crop_margin < 0:
         raise ValueError("expected positive --min-freeze and nonnegative --crop-margin")
-    args.parsed_ignore_regions = [parse_region(r) for r in getattr(args, "ignore_region", ())]
     if args.inspect:
+        validate_destinations(args, args.save_plan)
         return
     if args.width < 2 or not 4 <= args.colors <= 256:
         raise ValueError("expected --width >= 2 and --colors between 4 and 256")
@@ -154,13 +175,7 @@ def validate(args):
         raise ValueError("--audio requires MP4")
     if args.report and args.report.suffix.lower() not in {".html", ".htm"}:
         raise ValueError("--report must be an HTML path")
-    paths = {args.input.resolve()}
-    for path in filter(None, (args.output, args.report)):
-        if path.resolve() in paths or path.is_symlink() or path.is_dir():
-            raise ValueError(f"unsafe or overlapping output path: {path}")
-        if path.exists() and not args.force and (args.batch or not args.dry_run):
-            raise ValueError(f"{path} already exists (use --force)")
-        paths.add(path.resolve())
+    validate_destinations(args, args.output, args.report)
 
 
 def publish(candidate: Path, destination: Path, force: bool):
@@ -178,24 +193,39 @@ def process(args):
     media.require_tools()
     source = args.input.resolve()
     info = media.probe(source)
-    regions = getattr(args, "parsed_ignore_regions", [])
-    for x, y, w, h in regions:
-        if x >= info["width"] or y >= info["height"]:
-            raise ValueError(f"--ignore-region {x},{y},{w},{h} starts outside {info['width']}x{info['height']} video")
-    freezes, crop = media.analyze(source, info, threshold(args.noise),
-                                  args.min_freeze, args.crop, args.crop_margin,
-                                  ignore_regions=regions)
-    segments = build_timeline(freezes, info["duration"], mode=args.mode, idle_speed=args.idle_speed,
-                              max_idle=args.max_idle, pad=args.pad, min_active_s=args.min_active)
+    if args.plan:
+        freezes, regions = [], []
+        crop, segments = cutplan.load(args.plan, source, info)
+    else:
+        regions = [parse_region(r) for r in args.ignore_region]
+        for x, y, w, h in regions:
+            if x >= info["width"] or y >= info["height"]:
+                raise ValueError(f"--ignore-region {x},{y},{w},{h} starts outside {info['width']}x{info['height']} video")
+        freezes, crop = media.analyze(source, info, threshold(args.noise),
+                                      args.min_freeze, args.crop, args.crop_margin,
+                                      ignore_regions=regions)
+        segments = build_timeline(freezes, info["duration"], mode=args.mode, idle_speed=args.idle_speed,
+                                  max_idle=args.max_idle, pad=args.pad, min_active_s=args.min_active)
     duration = sum(s.duration for s in segments)
     result = dict(input=dict(info, path=str(source)), freezes=freezes, crop=crop,
                   ignore_regions=[dict(x=x, y=y, width=w, height=h) for x, y, w, h in regions],
-                  timeline=[asdict(s) for s in segments], estimated_duration=duration,
+                  timeline=[s.as_dict() for s in segments], estimated_duration=duration,
                   estimated_savings_pct=100 * (1 - duration / info["duration"]))
+    if args.save_plan:
+        dest = args.save_plan
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with media.scratch(dest.parent) as folder:
+            candidate = folder / "plan.json"
+            cutplan.save(candidate, source, info, crop, segments)
+            publish(candidate, dest, args.force)
+        result["saved_plan"] = str(dest.resolve())
     if args.inspect:
         return result
+    if args.plan:
+        result["plan"] = str(args.plan.resolve())
     if duration < 1 / 48000:
-        raise ValueError("edit removes the entire recording or leaves less than one audio sample. Try --mode trim.")
+        hint = "Keep at least one segment at speed 1." if args.plan else "Try --mode trim."
+        raise ValueError(f"edit removes the entire recording or leaves less than one audio sample. {hint}")
     output = args.output.resolve()
     fmt = output.suffix.lower()[1:]
     audio = args.audio and info["has_audio"]
@@ -244,7 +274,8 @@ def display(data: dict, color: bool):
     print(f"{title}  {info['width']}x{info['height']} @ {info['fps']:.3f} fps  "
           f"{info['video_codec']} {info['pixel_format']}  audio: {info['audio_codec'] or 'none'}  "
           f"{info['bytes']:,} bytes")
-    print(f"Detected {len(data['freezes'])} pauses  |  crop: {data['crop'] or 'off'}")
+    origin = f"Plan: {data['plan']}" if "plan" in data else f"Detected {len(data['freezes'])} pauses"
+    print(f"{origin}  |  crop: {data['crop'] or 'off'}")
     for start, end in data["freezes"]:
         print(f"  freeze {start:.3f} - {end:.3f}s")
     print("Edit timeline (source seconds)")
@@ -253,6 +284,8 @@ def display(data: dict, color: bool):
         print(f"  {segment['start']:9.3f} - {segment['end']:9.3f}  {segment['kind']:6}  {speed}")
     print(f"Estimate: {info['duration']:.3f}s -> {data['estimated_duration']:.3f}s "
           f"({data['estimated_savings_pct']:.1f}% shorter)")
+    if "saved_plan" in data:
+        print("Saved plan:", data["saved_plan"])
     if "commands" in data:
         print("First attempt (.idlecut-PREVIEW stands for a temporary directory):")
         for path, body in data["scripts"].items():

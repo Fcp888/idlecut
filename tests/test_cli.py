@@ -91,6 +91,94 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("paletteuse", str(plan["scripts"]))
         self.assertGreater(plan["estimated_savings_pct"], 40)
 
+    def test_save_plan_overwrite_and_path_guards(self):
+        with media.scratch(self.folder) as folder:
+            path = folder / "edits.json"
+            path.write_bytes(b"keep")
+            args = ["inspect", self.source, "--json", "--save-plan", path]
+            self.assertIn("--force", self.cli(*args, success=False)["error"])
+            self.assertEqual(path.read_bytes(), b"keep")
+            result = self.cli(*args, "--force")
+            self.assertEqual(result["saved_plan"], str(path.resolve()))
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["segments"], result["timeline"])
+            alias = folder / "alias.mp4"
+            path.rename(alias)
+            for command in (["inspect", self.source, "--save-plan", self.source],
+                            [self.source, "--plan", alias, "-o", alias]):
+                self.assertIn("unsafe", self.cli(*command, "--force", "--json", success=False)["error"])
+            self.assertFalse(list(folder.glob(".idlecut-*")))
+
+    def test_plan_preview_and_budgeted_export(self):
+        with media.scratch(self.folder) as folder:
+            path = folder / "edit" / "plan.json"
+            dest = folder / "result" / "edited.gif"
+            before = self.cli("inspect", self.source, "--crop", "--save-plan", path, "--json")
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["crop"], before["crop"])
+            self.assertEqual(data["segments"], before["timeline"])
+            pause, tail = [row for row in data["segments"] if row["kind"] == "idle"]
+            pause.update(speed=1, locked=True)
+            tail.update(speed=None)
+            path.write_text(json.dumps(data), encoding="utf-8")
+            args = [self.source, "--plan", path, "-o", dest, "--max-mb", "0.4", "--json"]
+            preview = self.cli(*args, "--dry-run")
+            self.assertFalse(dest.parent.exists())
+            self.assertEqual(preview["timeline"], data["segments"])
+            self.assertEqual(preview["crop"], data["crop"])
+            self.assertAlmostEqual(preview["estimated_duration"], tail["start"])
+            self.assertIn("palettegen", str(preview["scripts"]))
+            result = self.cli(*args)
+            attempts = result["attempts"]
+            self.assertGreater(len(attempts), 1)
+            for attempt, candidate in zip(attempts, preview["candidates"]):
+                self.assertEqual({k: attempt[k] for k in candidate}, candidate)
+            self.assertGreater(attempts[0]["bytes"], result["budget_bytes"])
+            self.assertEqual(attempts[-1]["bytes"], dest.stat().st_size)
+            self.assertLessEqual(dest.stat().st_size, result["budget_bytes"])
+            self.assertAlmostEqual(media.probe(dest)["duration"], tail["start"], delta=.15)
+            self.assertFalse(list(folder.rglob(".idlecut-*")))
+
+    def test_plan_manual_split_and_audio(self):
+        with media.scratch(self.folder) as folder:
+            path, dest = folder / "plan.json", folder / "split.mp4"
+            self.cli("inspect", self.source, "--save-plan", path, "--json")
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data["crop"] = dict(x=21, y=21, width=460, height=260)
+            data["segments"] = [
+                dict(start=0, end=1.5, kind="active", speed=.5),
+                dict(start=1.5, end=2, kind="idle", speed=1, locked=True),
+                dict(start=2, end=4.5, kind="idle", speed=None),
+                dict(start=4.5, end=8, kind="active", speed=2),
+            ]
+            path.write_text(json.dumps(data), encoding="utf-8")
+            html = folder / "report.html"
+            result = self.cli(self.source, "--plan", path, "-o", dest, "--audio", "--report", html, "--json")
+            self.assertEqual(result["estimated_duration"], 5.25)
+            info = media.probe(dest)
+            self.assertEqual((info["width"], info["height"]), (460, 260))
+            self.assertAlmostEqual(info["duration"], 5.25, delta=.05)
+            timing = media.run(["ffprobe", "-v", "error", "-select_streams", "a:0",
+                                "-show_entries", "stream=duration", "-of", "csv=p=0", str(dest)])
+            self.assertAlmostEqual(float(timing), info["duration"], delta=.06)
+            self.assertIn("Saved cut plan", html.read_text(encoding="utf-8"))
+
+    def test_bad_plan_never_replaces_output(self):
+        with media.scratch(self.folder) as folder:
+            path, dest = folder / "plan.json", folder / "demo.mp4"
+            dest.write_bytes(b"original")
+            self.cli("inspect", self.source, "--save-plan", path, "--json")
+            data = json.loads(path.read_text(encoding="utf-8"))
+            args = [self.source, "--plan", path, "-o", dest, "--force", "--json"]
+            for row in data["segments"]:
+                row["speed"] = None
+            path.write_text(json.dumps(data), encoding="utf-8")
+            self.assertIn("entire", self.cli(*args, success=False)["error"])
+            data["segments"][0]["end"] += .1
+            path.write_text(json.dumps(data), encoding="utf-8")
+            self.assertIn("overlap", self.cli(*args, "--dry-run", success=False)["error"])
+            self.assertEqual(dest.read_bytes(), b"original")
+            self.assertFalse(list(folder.glob(".idlecut-*")))
+
     def test_gif_and_report(self):
         html = self.folder / "docs" / "comparison.html"
         data = self.export("demo.gif", "--max-mb", "1.0", "--report", html)

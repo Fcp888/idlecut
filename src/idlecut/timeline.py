@@ -1,7 +1,7 @@
 """Build an edit decision list in source seconds, independent of FFmpeg."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Iterable, Literal
 
 
@@ -11,6 +11,13 @@ class Segment:
     end: float
     kind: Literal["active", "idle"]
     speed: float | None  # None means the interval is removed.
+    locked: bool | None = None  # Optional editor annotation. Speed controls playback.
+
+    def as_dict(self) -> dict:
+        row = asdict(self)
+        if self.locked is None:
+            del row["locked"]
+        return row
 
     @property
     def duration(self) -> float:

@@ -31,6 +31,7 @@ def render(data: dict, parent: Path) -> str:
                     f'<title>{row["start"]:.2f}–{row["end"]:.2f}s · {label}</title></rect>')
     speed = f"{duration / after['duration']:.2f}×" if after["duration"] else "Still"
     out_time = f"{after['duration']:.3f} s" if after["duration"] else "Still image"
+    origin = "Saved cut plan" if "plan" in data else f"{len(data['freezes'])} pauses detected"
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -46,7 +47,7 @@ section{{flex:1 1 320px;min-width:0;background:#182538;padding:18px;border-radiu
 main{{margin:28px 0}} video,img{{width:100%;display:block;margin:12px 0}} a{{overflow-wrap:anywhere}}
 </style></head><body>
 <header><h1>idlecut</h1><h2>{speed} · {after['bytes']:,} / {data['budget_bytes']:,} bytes</h2></header>
-<p>Source timeline · <b>Active</b> / <span>Idle</span> · {len(data['freezes'])} pauses detected</p>
+<p>Source timeline · <b>Active</b> / <span>Idle</span> · {origin}</p>
 <svg viewBox="0 0 1000 32" preserveAspectRatio="none" role="img" aria-label="Source timeline">
 {''.join(bars)}</svg>
 <main><section><h2>Before</h2>{duration:.3f} s · {before['bytes']:,} bytes

@@ -82,7 +82,7 @@ def make_plan(source: Path, folder: Path, fmt: str, info: dict, crop: dict | Non
     # spans collapse in fps. Clone the last image only to fill the final tick.
     filters = ["settb=AVTB", "setpts=PTS-STARTPTS"]
     if crop:
-        filters.append("crop={width}:{height}:{x}:{y}".format(**crop))
+        filters.append("crop={width}:{height}:{x}:{y}:exact=1".format(**crop))
     filters += [
         f"setpts='({clock_expression(segments)})/TB'",
         "tpad=stop_mode=clone:stop=-1",

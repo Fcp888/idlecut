@@ -34,7 +34,32 @@ idlecut recording.mp4 -o demo.gif --crop --dry-run
 idlecut recording.mp4 -o demo.gif --crop --max-mb 9.5
 ```
 
-`python -m idlecut` also works after installation. Quote paths containing spaces. Inspect and dry-run decode the recording locally. Neither writes an export. Dry-run shows the first attempt's argument lists and filter scripts with a placeholder temporary directory. Subsequent attempts depend on actual byte counts.
+`python -m idlecut` also works after installation. Quote paths containing spaces. Inspect and dry-run work locally and neither writes a media export. Dry-run shows the first attempt's argument lists and filter scripts with a placeholder temporary directory. Subsequent attempts depend on actual byte counts.
+
+### Edit a cut plan (v0.4.0)
+
+Save the detected edits once, then open `plan.json` in a text editor. Replacing an existing plan requires `--force`.
+
+```sh
+idlecut inspect recording.mp4 --crop --save-plan plan.json
+```
+
+To keep a popup or loading bar at normal speed, find its interval in `segments` and set `speed` to `1`. Keep your own timestamps. This example protects one idle interval.
+
+```json
+{"start": 1.6, "end": 4.35, "kind": "idle", "speed": 1, "locked": true}
+```
+
+- Times are **source seconds**. Segments must cover `0` through `source.duration` in order, with positive lengths and no gaps or overlaps. To protect just part of a wait, split it at matching boundaries.
+- `speed` controls playback for both `active` and `idle`. Use a finite positive multiplier (`0.5` for slow motion, `8` for 8×) or `null` to drop the interval. Keep the row even when dropping it. The optional boolean `locked` marks an intentional edit. Every speed is honored, with or without the marker.
+- Leave `schemaVersion` at `1` and `source` unchanged. idlecut checks dimensions, duration, byte count and a SHA-256 fingerprint of the whole file. Renaming the recording is fine. Use `crop: null` for the full frame or an in-bounds rectangle with integer `x`, `y`, `width` and `height` (at least 2 × 2 pixels).
+
+```sh
+idlecut recording.mp4 --plan plan.json -o demo.gif --dry-run
+idlecut recording.mp4 --plan plan.json -o demo.gif --max-mb 9.5
+```
+
+`--plan` skips detection and uses the saved crop and timeline. Detection and automatic edit flags such as `--crop`, `--mode` and `--pad` have no effect. Export settings and the byte-budget retries work as usual. With `--json`, `timeline` shows your edits and `freezes` is empty.
 
 ### Measured example
 
@@ -98,6 +123,8 @@ The default 9.5 MiB is **9,961,472 bytes**, below 10 million. Each candidate is 
 
 | Option / 参数 | Default / 默认值 | Effect / 作用 |
 | --- | --- | --- |
+| `--save-plan FILE` | inspect only | Save an editable JSON timeline / 保存可编辑的剪辑计划 |
+| `--plan FILE` | single export only | Validate and use a saved plan / 校验并使用剪辑计划，跳过检测 |
 | `--noise` | `-60dB` | Freeze tolerance, also accepts `0.003` / 静止容差，数值越小越敏感 |
 | `--min-freeze` | 0.8 s | Minimum freeze / 最短静止时长 |
 | `--min-active` | 0.1 s | Merge across shorter gaps / 合并间隔更短的静止段 |
@@ -120,7 +147,7 @@ The default 9.5 MiB is **9,961,472 bytes**, below 10 million. Each candidate is 
 | `--audio`, `--no-audio` | muted | Retime first audio stream in MP4 / MP4 保留并同步首条音轨 |
 | `--dry-run` | off | Show timeline and first encode plan / 预览时间轴与首轮命令 |
 | `--report FILE` | off | Offline HTML with local previews / 生成离线对比页 |
-| `--force` | off | Replace existing destinations / 允许覆盖已有输出和报告 |
+| `--force` | off | Replace existing exports, reports or saved plans / 允许覆盖已有成片、报告或剪辑计划 |
 
 JSON exposes raw `freezes`, padded `timeline`, the estimate, and measured `attempts` and `output` after export. A dropped segment has `speed: null`. Errors return a nonzero exit status and `{"error": "..."}` with `--json`. Plain text uses color only in a terminal and honors `NO_COLOR`.
 
@@ -151,16 +178,42 @@ idlecut "我的录屏.mp4" --preset github-readme
 idlecut batch "./录屏" --out-dir "./成片" --preset discord --glob "*.mp4" --skip-existing --json
 ```
 
-- **先检查再导出。** `inspect` 会显示源文件信息、原始静止区间和剪辑时间轴。预演会列出首轮 FFmpeg 命令和滤镜脚本，临时路径用占位目录表示。两者都会解码分析，不生成成片。
+- **先检查再导出。** `inspect` 会显示源文件信息、原始静止区间和剪辑时间轴。预演会列出首轮 FFmpeg 命令和滤镜脚本，临时路径用占位目录表示。两者都不生成成片。
 - **按画面判断。** FFmpeg 比较当前帧与参考帧的平均像素差。文件结束时仍静止的片段会延伸到视频末尾。相邻停顿先合并，再在操作两侧各保留 0.15 秒原速。默认静止段加速 8 倍，`trim` 默认最多保留 0.35 秒，`drop` 删除静止段。
 - **体积按成品实测。** 默认上限为 9,961,472 字节。超限时依次调整调色板、压缩质量、帧率和宽度，最多尝试八次。全部超限则报错，原有成片保持不变。GIF 采用两遍调色板编码，文件仍可能大于原 MP4。
 - **适用范围。** [GitHub 附件说明](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/attaching-files)中的 10 MB 适用于 GIF 和免费方案的视频附件。不同上传入口、仓库文件与网页预览各有规则。README 可用 `![演示](docs/demo.gif)` 引用已提交的 GIF。工具只负责本地导出。
 - **调参建议。** 鼠标小幅移动被误判时试用 `--noise=-75dB --min-active 0`。光标闪烁干扰检测时试用 `--noise 0.003`。黑边裁剪默认关闭，深色界面建议先检查裁剪范围。
 - **声音与预览。** 默认静音。MP4 可用 `--audio` 同步变速，但静止画面上的讲解也会被加速或删除。离线 HTML 内含样式和时间轴，预览通过本地链接读取媒体。移动报告时请保留媒体的相对位置，Windows 跨盘引用使用绝对路径。
 
+### 编辑剪辑计划（v0.4.0）
+
+先保存检测结果，用文本编辑器打开 `plan.json`。已有同名计划时，只有加上 `--force` 才会覆盖。
+
+```sh
+idlecut inspect recording.mp4 --crop --save-plan plan.json
+```
+
+如果弹窗或加载进度条被判为静止，在 `segments` 中找到对应片段，保留实际起止时间，将 `speed` 改为 `1`。例如下面这段会按原速播放。
+
+```json
+{"start": 1.6, "end": 4.35, "kind": "idle", "speed": 1, "locked": true}
+```
+
+- 时间以**原视频秒数**为准。片段须从 `0` 连续覆盖到 `source.duration`，每段时长大于零，不能重叠或留空。只想保留部分等待时间时，可拆分片段，确保前一段的终点等于后一段的起点。
+- `active` 和 `idle` 都按 `speed` 播放。填有限正数可变速，如 `0.5` 为半速、`8` 为八倍速。填 `null` 可跳过该段，仍须保留这条记录。可选布尔值 `locked` 用于标记手动编辑，省略时也会按指定速度导出。
+- 保持 `schemaVersion` 为 `1`，保留原有的 `source`。工具会核对宽高、时长、字节数和完整文件的 SHA-256 指纹，允许源文件改名。`crop` 设为 `null` 可保留全画面，也可用整数 `x`、`y`、`width`、`height` 指定画面内至少 2 × 2 像素的矩形。
+
+```sh
+idlecut recording.mp4 --plan plan.json -o demo.gif --dry-run
+idlecut recording.mp4 --plan plan.json -o demo.gif --max-mb 9.5
+```
+
+`--plan` 跳过检测，直接使用计划中的裁剪和时间轴。`--crop`、`--mode`、`--pad` 等自动剪辑参数不生效，导出设置和体积超限重试照常生效。使用 `--json` 时，`timeline` 显示编辑结果，`freezes` 为空数组。
+
 ## Tests
 
 ```sh
+python -m unittest discover -s tests -v
 python -m unittest -v
 ```
 
