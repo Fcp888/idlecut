@@ -31,17 +31,32 @@ def scratch(parent: Path):
         shutil.rmtree(directory)
 
 
+def _ffmpeg_install_hint() -> str:
+    return (
+        "Install FFmpeg (both ffmpeg and ffprobe must be on PATH):\n"
+        "  Windows: winget install Gyan.FFmpeg\n"
+        "  macOS:   brew install ffmpeg\n"
+        "  Linux:   sudo apt install ffmpeg"
+    )
+
+
 def run(args: list[str]) -> str:
-    result = subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace")
+    try:
+        result = subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace")
+    except FileNotFoundError as exc:
+        raise ValueError(f"{args[0]} missing. {_ffmpeg_install_hint()}") from exc
     if result.returncode:
         raise ValueError(f"{args[0]} failed: {result.stderr.strip()[-2000:]}")
     return result.stdout
 
 
 def require_tools() -> None:
-    for exe in ("ffprobe", "ffmpeg"):
-        if not shutil.which(exe):
-            raise ValueError(f"{exe} missing. Install FFmpeg and put both executables on PATH.")
+    missing = [exe for exe in ("ffprobe", "ffmpeg") if not shutil.which(exe)]
+    if missing:
+        lead = (f"{missing[0]} missing."
+                if len(missing) == 1
+                else f"{missing[0]} missing (also missing {', '.join(missing[1:])}).")
+        raise ValueError(f"{lead} {_ffmpeg_install_hint()}")
 
 
 def capabilities(fmt: str, audio: bool) -> tuple[str, str]:
@@ -60,7 +75,10 @@ def capabilities(fmt: str, audio: bool) -> tuple[str, str]:
         needed.add("aac")
     missing = needed - encoders
     if missing:
-        raise ValueError("Install an FFmpeg build with encoder support for " + ", ".join(sorted(missing)))
+        raise ValueError(
+            "Install a full FFmpeg build with encoder support for "
+            + ", ".join(sorted(missing)) + ".\n" + _ffmpeg_install_hint()
+        )
     return codec, script
 
 
@@ -153,13 +171,16 @@ def analyze(source: Path, info: dict, noise: float, minimum: float, crop: bool, 
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(source), "-map",
            f"0:{info['video_index']}", "-vf", ",".join(filters), "-f", "null", "-"]
     # Keep per-frame metadata out of memory even for long recordings.
-    with tempfile.TemporaryFile() as log:
-        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log,
-                              encoding="utf-8", errors="replace") as proc:
-            result = parse_metadata(proc.stdout, info["duration"], info["width"], info["height"], margin)
-            if proc.wait():
-                log.seek(0)
-                raise ValueError("analysis failed: " + log.read().decode(errors="replace")[-2000:])
+    try:
+        with tempfile.TemporaryFile() as log:
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log,
+                                  encoding="utf-8", errors="replace") as proc:
+                result = parse_metadata(proc.stdout, info["duration"], info["width"], info["height"], margin)
+                if proc.wait():
+                    log.seek(0)
+                    raise ValueError("analysis failed: " + log.read().decode(errors="replace")[-2000:])
+    except FileNotFoundError as exc:
+        raise ValueError(f"ffmpeg missing. {_ffmpeg_install_hint()}") from exc
     return result
 
 

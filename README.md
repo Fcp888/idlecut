@@ -22,12 +22,13 @@ No audio track required. No Python runtime dependencies. Processing stays on you
 
 ## Quick start
 
-Use Python 3.10+ and a full FFmpeg build with `ffmpeg` and `ffprobe` on PATH. From the repository root, preferably inside a virtual environment:
+Use Python 3.10+ and a full FFmpeg build with `ffmpeg` and `ffprobe` on PATH (`winget install Gyan.FFmpeg`, `brew install ffmpeg`, or `sudo apt install ffmpeg`). From the repository root, preferably inside a virtual environment:
 
 ```sh
 ffmpeg -version
 ffprobe -version
 python -m pip install .
+idlecut --version
 idlecut --help
 idlecut inspect recording.mp4 --crop
 idlecut recording.mp4 -o demo.gif --crop --dry-run
@@ -123,6 +124,7 @@ The default 9.5 MiB is **9,961,472 bytes**, below 10 million. Each candidate is 
 
 | Option / 参数 | Default / 默认值 | Effect / 作用 |
 | --- | --- | --- |
+| `-V`, `--version` | — | Show installed version / 显示版本号 |
 | `--save-plan FILE` | inspect only | Save an editable JSON timeline / 保存可编辑的剪辑计划 |
 | `--plan FILE` | single export only | Validate and use a saved plan / 校验并使用剪辑计划，跳过检测 |
 | `--noise` | `-60dB` | Freeze tolerance, also accepts `0.003` / 静止容差，数值越小越敏感 |
@@ -209,6 +211,22 @@ idlecut recording.mp4 --plan plan.json -o demo.gif --max-mb 9.5
 ```
 
 `--plan` 跳过检测，直接使用计划中的裁剪和时间轴。`--crop`、`--mode`、`--pad` 等自动剪辑参数不生效，导出设置和体积超限重试照常生效。使用 `--json` 时，`timeline` 显示编辑结果，`freezes` 为空数组。
+
+## Project layout
+
+```text
+src/idlecut/
+  cli.py       Argument parsing, presets, Windows UTF-8 setup, exit-code dispatch
+  runner.py    Validation, atomic file publishing, single-file pipeline
+  display.py   Human-readable summaries and copy-paste next-step commands
+  batch.py     Sequential folder processing with per-file error isolation
+  media.py     FFprobe/FFmpeg discovery, probing, analysis, WebP duration
+  timeline.py  Pure pause merging, padding, speed mapping, atempo factoring
+  cutplan.py   Schema-validated editable JSON cut plans (--save-plan/--plan)
+  encode.py    Balanced timestamp expressions and FFmpeg filter scripts
+  budget.py    Bounded byte-budget quality ladder and retry loop
+  report.py    Offline HTML comparison report with CSP and print CSS
+```
 
 ## Tests
 

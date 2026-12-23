@@ -6,12 +6,20 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 
+from .display import format_batch
+
+
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".mpg", ".mpeg", ".wmv", ".flv"}
 
 
 def run(args, process) -> dict:
+    if not args.input.exists():
+        raise ValueError(f"input directory not found: {args.input}. Check the path and wrap spaces in quotes.")
     if not args.input.is_dir():
-        raise ValueError(f"input directory not found: {args.input}")
+        raise ValueError(
+            f"input path is a file, not a directory: {args.input}. "
+            "Omit 'batch' to process a single video."
+        )
     if args.out_dir.exists() and not args.out_dir.is_dir():
         raise ValueError(f"not an output directory: {args.out_dir}")
     if not args.glob or "/" in args.glob or "\\" in args.glob:
@@ -58,19 +66,5 @@ def run(args, process) -> dict:
                 skipped=counts["skipped"], failed=counts["failed"], dry_run=args.dry_run, files=files)
 
 
-def display(summary: dict):
-    for row in summary["files"]:
-        line = f"{row['status']:9} {Path(row['input']).name} -> {row['output']}"
-        if row["status"] == "failed":
-            line += "  " + " ".join(row["error"].splitlines())
-        elif row["status"] in {"converted", "planned"}:
-            line += f"  {row['input_duration']:.3f}s / {row['input_bytes']:,} bytes -> "
-            if row["status"] == "planned":
-                line += f"~{row['estimated_duration']:.3f}s / cap {row['budget_bytes']:,} bytes"
-            else:
-                seconds = row["output_duration"]
-                line += f"{seconds:.3f}s" if seconds is not None else "still"
-                line += f" / {row['output_bytes']:,} bytes"
-        print(line)
-    print("{total} total, {converted} converted, {planned} planned, {skipped} skipped, {failed} failed"
-          .format(**summary))
+def display(summary: dict, *, out_dir: Path | None = None, execute_cmd: str | None = None) -> None:
+    print(format_batch(summary, out_dir=out_dir, execute_cmd=execute_cmd))
