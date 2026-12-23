@@ -107,6 +107,7 @@ The default 9.5 MiB is **9,961,472 bytes**, below 10 million. Each candidate is 
 | `--max-idle` | trim 0.35 s | Optional speedup cap, ignored in drop / 每段最长保留时间，删除模式忽略 |
 | `--crop`, `--no-crop` | off | Detect dark borders / 检测黑边 |
 | `--crop-margin` | 8 px | Retain extra border / 裁剪安全边距 |
+| `--ignore-region X,Y,W,H` | off | Repeatable mask applied during freeze detection only (exported pixels untouched) / 可重复指定忽略区域（仅检测时遮蔽时钟/加载动画，成片保留原画面） |
 | `--json`, `--no-color` | off | JSON or plain text / 机器可读结果、关闭颜色 |
 | `-o`, `--output` | required without `--preset` | `.gif`, `.webp`, `.mp4` / 输出路径（使用预设时默认 `<stem>.idlecut.<ext>`） |
 | `--preset` | off | `github-readme` (GIF, 9.5 MiB, 1280 px, 15 fps), `github-issue` / `discord` (MP4, 9.5 MiB), `slack` (MP4, 15 MiB) — explicit flags win / 平台预设（显式参数优先） |

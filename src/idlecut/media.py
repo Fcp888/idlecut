@@ -129,10 +129,15 @@ def parse_metadata(lines: Iterable[str], duration: float, width: int, height: in
     return freezes, crop
 
 
-def analyze(source: Path, info: dict, noise: float, minimum: float, crop: bool, margin: int):
-    filters = ["setpts=PTS-STARTPTS", f"freezedetect=n={noise:.12f}:d={minimum:.6f}"]
+def analyze(source: Path, info: dict, noise: float, minimum: float, crop: bool, margin: int,
+            ignore_regions: list[tuple[int, int, int, int]] | None = None):
+    filters = ["setpts=PTS-STARTPTS"]
     if crop:
         filters.append("cropdetect=limit=0.094118:round=2:skip=0")
+    for x, y, w, h in (ignore_regions or ()):
+        # Mask noisy areas (e.g. clocks/spinners) during analysis only; exported pixels stay intact.
+        filters.append(f"drawbox=x={x}:y={y}:w={w}:h={h}:color=black@1:t=fill")
+    filters.append(f"freezedetect=n={noise:.12f}:d={minimum:.6f}")
     filters.append("metadata=mode=print:file=-")
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(source), "-map",
            f"0:{info['video_index']}", "-vf", ",".join(filters), "-f", "null", "-"]

@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from idlecut import media
 from idlecut.budget import candidates, fit
-from idlecut.cli import budget_bytes, threshold
+from idlecut.cli import budget_bytes, parse_region, threshold
 from idlecut.encode import clock_expression
 from idlecut.timeline import build_timeline
 
@@ -42,6 +42,34 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(budget_bytes(".4"), 419430)
         with self.assertRaises(ValueError):
             budget_bytes("NaN")
+
+    def test_ignore_region_parsing_and_filter_placement(self):
+        self.assertEqual(parse_region("10, 20, 80, 24"), (10, 20, 80, 24))
+        for bad in ("1,2,3", "-1,0,10,10", "0,0,0,10", "a,b,c,d"):
+            with self.assertRaises(ValueError):
+                parse_region(bad)
+        captured = {}
+
+        class FakeProc:
+            def __init__(self, cmd, **kwargs):
+                captured["cmd"] = cmd
+                self.stdout = iter([])
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def wait(self):
+                return 0
+
+        with patch("idlecut.media.subprocess.Popen", side_effect=FakeProc):
+            media.analyze(Path("in.mp4"), {"video_index": 0, "duration": 4.0, "width": 320, "height": 180},
+                          0.001, 0.8, True, 8, ignore_regions=[(240, 0, 80, 24)])
+        vf = captured["cmd"][captured["cmd"].index("-vf") + 1]
+        self.assertLess(vf.index("cropdetect="), vf.index("drawbox=x=240:y=0:w=80:h=24:color=black@1:t=fill"))
+        self.assertLess(vf.index("drawbox="), vf.index("freezedetect="))
 
     def test_long_clock_is_balanced(self):
         segments = build_timeline([(2*i, 2*i+1) for i in range(500)], 1000)

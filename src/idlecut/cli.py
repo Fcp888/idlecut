@@ -54,6 +54,8 @@ def arguments(argv):
     parser.add_argument("--crop", action=argparse.BooleanOptionalAction, default=False,
                         help="detect and remove dark borders (off by default)")
     parser.add_argument("--crop-margin", type=int, default=8, help="border safety margin in pixels (8)")
+    parser.add_argument("--ignore-region", action="append", default=[], metavar="X,Y,W,H",
+                        help="mask noisy rectangle during freeze detection only (repeatable)")
     parser.add_argument("--json", action="store_true", help="print a single JSON object")
     parser.add_argument("--no-color", action="store_true", help="disable ANSI output")
     if not inspect:
@@ -120,11 +122,25 @@ def budget_bytes(value: str) -> int:
     raise ValueError("--max-mb must be a positive number below 1e12")
 
 
+def parse_region(value: str) -> tuple[int, int, int, int]:
+    parts = [p.strip() for p in value.split(",")]
+    if len(parts) != 4:
+        raise ValueError(f"--ignore-region expects X,Y,W,H integers, got {value!r}")
+    try:
+        x, y, w, h = (int(p) for p in parts)
+    except ValueError as exc:
+        raise ValueError(f"--ignore-region expects integer coordinates, got {value!r}") from exc
+    if x < 0 or y < 0 or w < 1 or h < 1:
+        raise ValueError(f"--ignore-region requires x>=0, y>=0, w>=1, h>=1, got {value!r}")
+    return (x, y, w, h)
+
+
 def validate(args):
     if not args.input.is_file():
         raise ValueError(f"input file not found: {args.input}")
     if not math.isfinite(args.min_freeze) or args.min_freeze < .000001 or args.crop_margin < 0:
         raise ValueError("expected positive --min-freeze and nonnegative --crop-margin")
+    args.parsed_ignore_regions = [parse_region(r) for r in getattr(args, "ignore_region", ())]
     if args.inspect:
         return
     if args.width < 2 or not 4 <= args.colors <= 256:
@@ -162,12 +178,18 @@ def process(args):
     media.require_tools()
     source = args.input.resolve()
     info = media.probe(source)
+    regions = getattr(args, "parsed_ignore_regions", [])
+    for x, y, w, h in regions:
+        if x >= info["width"] or y >= info["height"]:
+            raise ValueError(f"--ignore-region {x},{y},{w},{h} starts outside {info['width']}x{info['height']} video")
     freezes, crop = media.analyze(source, info, threshold(args.noise),
-                                  args.min_freeze, args.crop, args.crop_margin)
+                                  args.min_freeze, args.crop, args.crop_margin,
+                                  ignore_regions=regions)
     segments = build_timeline(freezes, info["duration"], mode=args.mode, idle_speed=args.idle_speed,
                               max_idle=args.max_idle, pad=args.pad, min_active_s=args.min_active)
     duration = sum(s.duration for s in segments)
     result = dict(input=dict(info, path=str(source)), freezes=freezes, crop=crop,
+                  ignore_regions=[dict(x=x, y=y, width=w, height=h) for x, y, w, h in regions],
                   timeline=[asdict(s) for s in segments], estimated_duration=duration,
                   estimated_savings_pct=100 * (1 - duration / info["duration"]))
     if args.inspect:
