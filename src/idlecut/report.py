@@ -35,19 +35,21 @@ def render(data: dict, parent: Path) -> str:
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' file:; media-src 'self' file:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>idlecut · {escape(Path(before['path']).name)}</title>
 <style>
 body{{background:#0c1423;color:#f2f7ff;font:16px/1.6 system-ui;margin:6vh auto;padding:0 5%;max-width:1100px}}
 header,main{{display:flex;gap:24px;flex-wrap:wrap;align-items:baseline}}
 h1,h2,p{{margin:.3em 0}} header{{justify-content:space-between}}
-b,a,.active{{color:#63e5c5;fill:#63e5c5}} .idle,span{{color:#ffb568;fill:#ffb568}}
+b,a,.active{{color:#63e5c5;fill:#63e5c5}} .idle,.label-idle{{color:#ffb568;fill:#ffb568}}
 svg{{width:100%;height:32px;border-radius:6px;margin-top:12px}}
 section{{flex:1 1 320px;min-width:0;background:#182538;padding:18px;border-radius:14px}}
 main{{margin:28px 0}} video,img{{width:100%;display:block;margin:12px 0}} a{{overflow-wrap:anywhere}}
+@media print{{body{{background:#fff;color:#111;margin:0;padding:12px}}section{{background:#fff;border:1px solid #ccc}}}}
 </style></head><body>
 <header><h1>idlecut</h1><h2>{speed} · {after['bytes']:,} / {data['budget_bytes']:,} bytes</h2></header>
-<p>Source timeline · <b>Active</b> / <span>Idle</span> · {origin}</p>
+<p>Source timeline · <b>Active</b> / <span class="label-idle">Idle</span> · {origin}</p>
 <svg viewBox="0 0 1000 32" preserveAspectRatio="none" role="img" aria-label="Source timeline">
 {''.join(bars)}</svg>
 <main><section><h2>Before</h2>{duration:.3f} s · {before['bytes']:,} bytes

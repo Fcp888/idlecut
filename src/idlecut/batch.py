@@ -2,7 +2,7 @@
 
 from collections import Counter
 from copy import copy
-from fnmatch import fnmatch
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 
@@ -18,18 +18,21 @@ def run(args, process) -> dict:
         raise ValueError("--glob must be a filename pattern, e.g. *.mp4")
 
     # Snapshot before writing. Two different inputs must never replace each
-    # other's results, even with --force.
+    # other's results, even with --force (case-insensitive for Windows/macOS APFS).
+    pattern = args.glob.casefold()
     sources = sorted((p for p in args.input.iterdir()
-                      if p.suffix.lower() in VIDEO_EXTENSIONS and fnmatch(p.name, args.glob)
+                      if not p.name.startswith("._") and p.suffix.lower() in VIDEO_EXTENSIONS
+                      and fnmatchcase(p.name.casefold(), pattern)
                       and p.is_file()), key=lambda p: (p.name.casefold(), p.name))
     jobs = [(p, args.out_dir / f"{p.stem}.{args.format}") for p in sources]
-    destinations = Counter(output for _, output in jobs)
+    dest_key = lambda p: (p.parent.resolve(), p.name.casefold())
+    destinations = Counter(dest_key(output) for _, output in jobs)
     files = []
     for source, output in jobs:
         row = dict(input=str(source), output=str(output))
         files.append(row)
         try:
-            if destinations[output] > 1:
+            if destinations[dest_key(output)] > 1:
                 raise ValueError(f"multiple inputs target {output}")
             if args.skip_existing and output.is_file() and not output.is_symlink():
                 row.update(status="skipped")

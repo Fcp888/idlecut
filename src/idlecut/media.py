@@ -75,6 +75,16 @@ def _rate(stream: dict) -> float:
     return 0.0
 
 
+def _opt_float(value) -> float | None:
+    if value in (None, "", "N/A"):
+        return None
+    try:
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) else None
+    except (TypeError, ValueError):
+        return None
+
+
 def probe(source: Path) -> dict:
     info = json.loads(run(["ffprobe", "-v", "error", "-of", "json", "-show_format",
                            "-show_streams", str(source)]))
@@ -84,18 +94,19 @@ def probe(source: Path) -> dict:
     if not video:
         raise ValueError("no video stream found")
     audio = next((s for s in streams if s["codec_type"] == "audio"), {})
-    duration = float(video.get("duration") or info["format"].get("duration") or 0)
+    duration = _opt_float(video.get("duration")) or _opt_float(info.get("format", {}).get("duration")) or 0.0
     if duration <= 0 or not math.isfinite(duration):
         raise ValueError("cannot determine video duration")
     width, height = video["width"], video["height"]
     if any(abs(side.get("rotation", 0)) % 180 == 90 for side in video.get("side_data_list", [])):
         width, height = height, width
+    a_start = _opt_float(audio.get("start_time")) or 0.0
+    v_start = _opt_float(video.get("start_time")) or 0.0
     return dict(width=width, height=height, duration=duration, fps=_rate(video),
                 video_codec=video["codec_name"], audio_codec=audio.get("codec_name"),
                 has_audio=bool(audio), pixel_format=video.get("pix_fmt"), bytes=source.stat().st_size,
                 video_index=video["index"],
-                audio_offset=float(audio.get("start_time", 0)) - float(video.get("start_time", 0))
-                if audio else 0.0)
+                audio_offset=a_start - v_start if audio else 0.0)
 
 
 def parse_metadata(lines: Iterable[str], duration: float, width: int, height: int, margin: int):

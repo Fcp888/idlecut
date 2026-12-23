@@ -164,6 +164,14 @@ def validate(args):
     if args.inspect:
         validate_destinations(args, args.save_plan)
         return
+    budget_bytes(args.max_mb)
+    if not args.plan:
+        if not math.isfinite(args.idle_speed) or args.idle_speed <= 0:
+            raise ValueError("--idle-speed must be a finite positive number")
+        if not math.isfinite(args.pad) or args.pad < 0 or not math.isfinite(args.min_active) or args.min_active < 0:
+            raise ValueError("--pad and --min-active must be nonnegative finite numbers")
+        if args.max_idle is not None and (not math.isfinite(args.max_idle) or args.max_idle <= 0):
+            raise ValueError("--max-idle must be a finite positive number")
     if args.width < 2 or not 4 <= args.colors <= 256:
         raise ValueError("expected --width >= 2 and --colors between 4 and 256")
     if args.fps is not None and not 0.01 <= args.fps <= 240:
@@ -303,6 +311,10 @@ def display(data: dict, color: bool):
 
 
 def main(argv=None) -> int:
+    if sys.platform == "win32":
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     argv = sys.argv[1:] if argv is None else argv
     try:
         args = arguments(argv)
