@@ -27,6 +27,47 @@ class ExportOptions(unittest.TestCase):
                 batch = arguments(["batch", "in", "--out-dir", "out", "--preset", name])
                 self.assertEqual((batch.format, batch.max_mb, batch.fps), (fmt, cap, fps))
 
+    def test_preset_fps_only_applies_when_format_matches(self):
+        args = arguments(["demo.mp4", "--preset", "github-readme", "-o", "out.mp4"])
+        self.assertEqual(args.output, Path("out.mp4"))
+        self.assertIsNone(args.fps)
+
+        batch = arguments(["batch", "in", "--out-dir", "out", "--preset", "github-readme", "--format", "mp4"])
+        self.assertEqual(batch.format, "mp4")
+        self.assertIsNone(batch.fps)
+
+        # explicit fps still wins
+        args = arguments(["demo.mp4", "--preset", "github-readme", "-o", "out.mp4", "--fps", "15"])
+        self.assertEqual(args.fps, 15.0)
+
+    def test_format_batch_skips_still_duration_from_savings(self):
+        from idlecut.display import format_batch
+
+        out = format_batch(
+            {
+                "total": 1,
+                "converted": 1,
+                "planned": 0,
+                "skipped": 0,
+                "failed": 0,
+                "dry_run": False,
+                "files": [
+                    {
+                        "input": "still.mp4",
+                        "output": "still.webp",
+                        "status": "converted",
+                        "input_duration": 10.0,
+                        "input_bytes": 1000,
+                        "output_duration": None,
+                        "output_bytes": 400,
+                    }
+                ],
+            }
+        )
+        self.assertIn("still", out)
+        self.assertNotIn("100.0% shorter", out)
+        self.assertNotIn("Summary:", out)
+
     def test_explicit_flags_win_in_either_order(self):
         flags = ["--width", "800", "--fps", "12", "--max-mb", "2", "-o", "out.webp"]
         preset = ["--preset", "github-readme"]

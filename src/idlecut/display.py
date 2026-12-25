@@ -106,13 +106,14 @@ def format_batch(
             line += "  " + " ".join(row["error"].splitlines())
         elif row["status"] in {"converted", "planned"}:
             line += f"  {row['input_duration']:.3f}s / {row['input_bytes']:,} bytes -> "
-            before_total += row["input_duration"]
             if row["status"] == "planned":
+                before_total += row["input_duration"]
                 after_total += row["estimated_duration"]
                 line += f"~{row['estimated_duration']:.3f}s / cap {row['budget_bytes']:,} bytes"
             else:
                 seconds = row["output_duration"]
                 if seconds is not None:
+                    before_total += row["input_duration"]
                     after_total += seconds
                 line += f"{seconds:.3f}s" if seconds is not None else "still"
                 line += f" / {row['output_bytes']:,} bytes"

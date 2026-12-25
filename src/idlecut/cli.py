@@ -120,7 +120,9 @@ def arguments(argv):
     args.inspect = inspect
     args.batch = is_batch
     if not inspect:
-        defaults = {"format": "mp4", "width": 1280, "max_mb": "9.5", **PRESETS.get(args.preset, {})}
+        preset = PRESETS.get(args.preset, {})
+        defaults = {"format": "mp4", "width": 1280, "max_mb": "9.5", **preset}
+        explicit_fps = args.fps is not None
         for key, value in defaults.items():
             if getattr(args, key, None) is None:
                 setattr(args, key, value)
@@ -131,6 +133,9 @@ def arguments(argv):
                 args.output = args.input.with_suffix(f".idlecut.{args.format}")
             elif args.preset and not args.output.suffix:
                 args.output = args.output.with_suffix("." + args.format)
+        effective_format = args.format if is_batch else args.output.suffix.lower().lstrip(".")
+        if preset.get("fps") is not None and not explicit_fps and effective_format != preset.get("format"):
+            args.fps = None
     return args
 
 
